@@ -1,0 +1,460 @@
+1a910a922cdc5c803bf46e313ede66cb8b38ce82ebd16e1d240ef0022f01efb8
+GR1 2
+# Gravity Roll | StickS3 135 x 240
+import M5, time, json
+from M5 import BtnA, BtnB, Imu, Power, Speaker
+D = M5.Lcd
+bg, mint, sun, white = 0x0B1427, 0x52E8C2, 0xFFB544, 0xEFF8FF
+blue, dim = 0x4269CF, 0x97AECF
+box, dot = D.fillRect, D.fillCircle
+now, diff, later = time.ticks_ms, time.ticks_diff, time.ticks_add
+levels=['..G...................S.................', '..G.........*........................S..', '.G........####..........*............S..', '...G.......####.......*..####.......S...', 'G.#.*..#....#........###........#....S..', '..G...###....#.##.#..*....###.....*..S..', '..G.........x.........*..............S..', 'G.......x.x###.....*.x....###x.......S..', '....G##x...*..#.##.....x.#.###....*S....', '..G...x#x...#..*.#.*.x#x......##.##..S..', '*...G.###...x..#..#....#..###.....*..S..', '..G..####...*...##x#.x......#.#x.#*S..#.', '..G..####w............*.......w......S..', 'G..#..#..w.#..#.#...##......x..###.S..*w', '.*..G.###.....w#####......##....x.*w.S..', 'w...G.###..#*#..#.#..#.#.x#.#x.....S...w', 'G...w..#...x#x...#.*#####.*...##.#.w..#S', 'G...*###x.w......########...w..x##.S..*.', '..G..............m........*..........S..', 'G....####.....*.m.........###........S..', '*...G.###........m......*x###......S....', '..G...x#x.........m.......###.*...*..S..', 'w...G#####....*..m.......###x.w......S..', '..G.........m........###.*...*.m.....S..', 'G...*.###...x.........m........###xS...*', '*..#G.#.#..#x#..#....###........m..S...*', 'G...w.#.#.x..x....#*#####...m......w.S.*', '..G...###.*...*..m.......#x.x#...*...S..', 'G...w..##.*#x#.#####......m........w.S.*', '*.G.w.##x.*...*#####.x.....m....#x.S.#.w']
+def read(name, default):
+    try:
+        with open('/flash/'+name) as f:
+            return json.loads(f.read())
+    except Exception:
+        return default
+
+def save(name, data):
+    try:
+        with open('/flash/'+name,'w') as f:
+            f.write(json.dumps(data))
+    except Exception:
+        pass
+
+# Wi-Fi: poll every 500 ms. Do not scan or wait for DHCP in the game loop.
+profiles = []
+saved=read('rollwifi.json',[])
+for entry in saved if isinstance(saved,list) else []:
+    if isinstance(entry,list) and len(entry)==2 and all(isinstance(v,str) and v for v in entry):
+        profiles.append(entry)
+    if len(profiles)==2:
+        break
+sta, idx, phase, deadline, poll = None, 0, 'OFF', now(), now()
+def wifi(t):
+    global sta,idx,phase,deadline,poll
+    if diff(t,poll)<0:
+        return
+    poll=later(t,500)
+    try:
+        if sta is None:
+            import network
+            sta=network.WLAN(network.STA_IF)
+        if sta.active() and sta.isconnected():
+            phase='WIFI'
+            idx=0
+            deadline=t
+            return
+        if not profiles or diff(t,deadline)<0:
+            return
+        if phase=='...':
+            sta.disconnect()
+            phase='OFF'
+            deadline=later(t,500 if idx else 45000)
+            return
+        ssid,key=profiles[idx]
+        idx=(idx+1)%len(profiles)
+        sta.active(True)
+        sta.connect(ssid,key)
+        phase='...'
+        deadline=later(t,11000)
+    except Exception:
+        phase='OFF'
+        deadline=later(t,15000)
+
+def label(s,x,y,c=white,size=1):
+    D.setTextSize(size)
+    D.setTextColor(c,bg)
+    D.drawString(s,x,y)
+
+def ball(x,y):
+    dot(x,y,6,0xD87522)
+    dot(x,y-1,5,sun)
+    dot(x-2,y-3,2,0xFFF2B2)
+
+red,purple,gold=0xFF4969,0xCB92FF,0xFFE65D
+worlds=('ORBIT','CRATER','WARP','COMET','ECLIPSE')
+colors=(blue,0xBD4969,0x8954C8,0x177E96,0xC16A25)
+def center(s,y,c=white,z=1):
+    label(s,67-len(s)*3*z,y,c,z)
+
+def beep(f,d=55):
+    try:
+        Speaker.tone(f,d)
+    except Exception:
+        pass
+
+def star(a,b):
+    for i,r in enumerate((1,1,2,6,5,4,3,4,4)):
+        box(a-r,b+i-4,2*r+1,1,gold)
+    dot(a,b+5,2,bg)
+
+def hud(t):
+    global last
+    last=t
+    box(0,0,135,19,bg)
+    label(phase,4,6,mint if phase=='WIFI' else dim)
+    if state=='play':
+        label('%02d %3ds'%(level+1,min(999,diff(t,start)//1000)),39,6)
+    try:
+        p=Power.getBatteryLevel()
+        if 0<=p<=100:
+            label('%d%%'%p,104,6,dim)
+    except Exception:
+        pass
+
+def cell(i):
+    a,b=15+i%6*21,96+i//6*17
+    box(a-7,b-7,15,15,bg)
+    if best[i]: dot(a,b,4,mint)
+    elif free: dot(a,b,4,colors[i//6])
+    elif i==unlocked: ball(a,b)
+    else: dot(a,b,2,0x414F69)
+    if i==selected: D.drawRect(a-7,b-7,15,15,white)
+
+def details():
+    box(0,66,135,18,bg)
+    center('%02d / 30   %s'%(selected+1,worlds[selected//6]),70,sun)
+    box(0,174,135,14,bg)
+    center(('BEST %.2fs'%(best[selected]/100)) if best[selected] else 'NEW STAGE',177,dim)
+
+def menu():
+    global state,direction,ready
+    state='menu'
+    direction=0
+    ready=False
+    D.fillScreen(bg)
+    center('GRAVITY ROLL',23,dim)
+    center('FREE' if free else 'STORY',40,mint if free else sun,2)
+    for i in range(30): cell(i)
+    details()
+    center('TILT TO SELECT',193,mint)
+    center('A PLAY    B MODE',208)
+    center('HOLD B  CALIBRATE',224,dim)
+    hud(now())
+
+def switch_mode():
+    global selected,free,best
+    slots[int(free)]=selected
+    free=not free
+    best=practice if free else story
+    selected=slots[int(free)]
+
+def navigate(t):
+    global selected,direction,repeat_at,ready
+    u,v,_=Imu.getAccel()
+    a,b,c,d,e,f=axes
+    u-=a
+    v-=b
+    h,k=u*c+v*d,u*e+v*f
+    mag=max(abs(h),abs(k))
+    if mag<.11:
+        ready=True
+        direction=0
+        return
+    if not ready or mag<.22:
+        return
+    if abs(h)>=abs(k): delta=1 if h>0 else -1
+    else: delta=6 if k>0 else -6
+    if direction and delta!=direction: return
+    if direction and diff(t,repeat_at)<0: return
+    repeat_at=later(t,280 if direction else 550)
+    direction=delta
+    if (delta==1 and selected%6==5) or (delta==-1 and selected%6==0): return
+    dest=selected+delta
+    if 0<=dest<=(29 if free else unlocked):
+        old=selected
+        selected=dest
+        cell(old)
+        cell(dest)
+        details()
+
+def guide(n):
+    global state
+    state=n
+    D.fillScreen(bg)
+    label('CALIBRATE  %d/4'%n,22,39,mint)
+    label(('FLAT','RIGHT','A END','TOP')[n-1],38,90,sun,2)
+    label(('Lay flat','Lower right edge','Lower A end','Lower top end')[n-1],15,128)
+    label('A  CONFIRM',36,183,mint)
+    label('B  CANCEL',39,208,dim)
+
+def sample():
+    label('Release A',32,151,sun)
+    for i in range(150):
+        M5.update()
+        if not BtnA.isPressed():
+            break
+        time.sleep_ms(20)
+    else:
+        return None
+    label('Hold still',32,151,sun)
+    time.sleep_ms(350)
+    xs,ys=[],[]
+    for i in range(24):
+        M5.update()
+        a,b,_=Imu.getAccel()
+        xs.append(a)
+        ys.append(b)
+        time.sleep_ms(15)
+    if max(xs)-min(xs)>.09 or max(ys)-min(ys)>.09:
+        return None
+    return sum(xs)/24,sum(ys)/24
+
+def retry(msg):
+    box(0,145,135,22,bg)
+    label(msg,14,151,sun)
+
+def calibrate():
+    global zero,right,down,axes
+    pair=sample()
+    if pair is None:
+        retry('Hold still, retry')
+        return
+    if state==1:
+        zero=pair
+        guide(2)
+        return
+    a,b=pair[0]-zero[0],pair[1]-zero[1]
+    length=(a*a+b*b)**0.5
+    if length<.21:
+        retry('Tilt more, retry')
+        return
+    a,b=a/length,b/length
+    if state==2:
+        right=(a,b)
+        guide(3)
+        return
+    u,v=right
+    if abs(u*a+v*b)>.48:
+        retry('Tilt straight')
+        return
+    if state==3:
+        down=(a,b)
+        guide(4)
+        return
+    if down[0]*a+down[1]*b>-.82:
+        retry('Lower TOP, retry')
+        return
+    h,k=down[0]-a,down[1]-b
+    norm=(h*h+k*k)**.5
+    h,k=h/norm,k/norm
+    det=u*k-v*h
+    axes=[zero[0],zero[1],k/det,-h/det,-v/det,u/det]
+    save('rollaxes3.json',axes)
+    menu()
+
+def pos(i):
+    return 17+i%5*25,37+i//5*24
+
+def stage(n):
+    global level,x,y,vx,vy,state,start,walls,goal,stars,holes,gates,locked,movers,orbs,selected,total
+    selected=level=n
+    state='play'
+    walls,stars,holes,gates,movers,orbs=[],[],[],[],[],[]
+    locked=False
+    vx=vy=0.
+    D.fillScreen(bg)
+    col=colors[n//6]
+    D.drawRect(3,22,129,198,col)
+    for i,k in enumerate(levels[n]):
+        a,b=pos(i)
+        if k=='#':
+            walls.append((a-12,b-12,25,24))
+            box(a-12,b-12,25,24,col)
+            box(a-11,b-11,23,2,dim)
+        elif k=='S': x,y=a,b
+        elif k=='G': goal=(a,b)
+        elif k=='*': stars.append((a,b))
+        elif k=='x': holes.append((a,b))
+        elif k=='w': gates.append((a,b))
+        elif k=='m': movers.append((b,a))
+    total=len(stars)
+    objects()
+    ball(int(x),int(y))
+    footer()
+    start=now()
+    hud(start)
+
+def footer():
+    box(0,221,135,19,bg)
+    if stars:
+        star(11,230)
+        label('%d/%d'%(total-len(stars),total),23,226,gold)
+    else:
+        label('GOAL',7,226,mint)
+    label('A RETRY B MAP',51,226,dim)
+
+def objects(px=-100,py=-100):
+    full=px==-100
+    a,b=goal
+    if full or (a-px)**2+(b-py)**2<=361:
+        dot(a,b,11,dim if stars else mint)
+        dot(a,b,8,0x030914)
+        if stars:
+            D.drawRect(a-3,b-5,7,7,dim)
+            box(a-5,b-1,11,6,dim)
+        else: dot(a,b,3,mint)
+    for a,b in stars:
+        if full or (a-px)**2+(b-py)**2<225: star(a,b)
+    for a,b in holes:
+        if full or (a-px)**2+(b-py)**2<324:
+            dot(a,b,9,red)
+            dot(a,b,6,0x020204)
+            D.drawLine(a-2,b-2,a+2,b+2,red)
+            D.drawLine(a-2,b+2,a+2,b-2,red)
+    for a,b in gates:
+        if full or (a-px)**2+(b-py)**2<361:
+            D.drawCircle(a,b,10,purple)
+            D.drawCircle(a,b,6,purple)
+            dot(a,b,2,white)
+
+def hit(a,b):
+    for i,j,w,h in walls:
+        if i-6<a<i+w+5 and j-6<b<j+h+5:
+            return True
+    return False
+
+def step(ax,ay):
+    global x,y,vx,vy
+    vx=max(-4,min(4,(vx+ax*0.86)*0.94))
+    vy=max(-4,min(4,(vy+ay*0.86)*0.94))
+    if not 10<=x+vx<=124 or hit(x+vx,y):
+        vx*=-0.53
+    else:
+        x+=vx
+    if not 29<=y+vy<=212 or hit(x,y+vy):
+        vy*=-0.53
+    else:
+        y+=vy
+
+def win(t):
+    global state,selected,unlocked
+    state='won'
+    elapsed=max(1,diff(t,start)//10)
+    record=not best[level] or elapsed<best[level]
+    if record:
+        best[level]=elapsed
+        save('free30.json' if free else 'arcade30.json',best)
+    if not free: unlocked=max(unlocked,min(29,level+1))
+    selected=min(29,level+1)
+    D.fillScreen(bg)
+    center('ALL CLEAR' if all(best) and level==29 else 'CLEAR!',46,mint,2)
+    center('30 / 30' if level==29 else 'STAGE %02d'%(level+1),25,dim)
+    for i in range(total):
+        star(67+(2*i-total+1)*14,84)
+    center('TIME  %.2fs'%(elapsed/100),106)
+    center('BEST  %.2fs'%(best[level]/100),123,sun)
+    if record: center('NEW RECORD',145,gold)
+    center('A  NEXT' if level<29 else 'A  MAP',175,mint,2)
+    center('B  MAP',211,dim)
+    beep(1046,100)
+
+def advance(t,ax,ay):
+    global x,y,vx,vy,locked,state,crash,orbs
+    ox,oy=int(x),int(y)
+    step(0 if abs(ax)<.034 else ax,0 if abs(ay)<.034 else ay)
+    moved=(ox,oy)!=(int(x),int(y))
+    if moved:
+        dot(ox,oy,6,bg)
+        objects(ox,oy)
+    if gates:
+        inside=False
+        for a,b in gates:
+            if (x-a)**2+(y-b)**2<=81:
+                inside=True
+                if not locked:
+                    x,y=gates[1] if (a,b)==gates[0] else gates[0]
+                    vx=vy=0.
+                    beep(780)
+                break
+        locked=inside
+    for a,b in stars:
+        if (x-a)**2+(y-b)**2<=100:
+            stars.remove((a,b))
+            dot(a,b,7,bg)
+            objects()
+            footer()
+            beep(1360)
+            break
+    if movers:
+        for a,b in orbs: dot(a,b,6,bg)
+        orbs=[]
+        for b,p in movers:
+            a=12+abs((diff(t,start)//16+p)%220-110)
+            orbs.append((a,b))
+            dot(a,b,6,red)
+            dot(a,b,2,white)
+    for a,b in holes+orbs:
+        if (x-a)**2+(y-b)**2<=121:
+            state='lost'
+            crash=t
+            dot(int(x),int(y),7,red)
+            beep(165,130)
+            box(0,222,135,18,bg)
+            center('TRY AGAIN',226,red)
+            return
+    a,b=goal
+    if not stars and (x-a)**2+(y-b)**2<=49:
+        win(t)
+    elif moved or movers:
+        ball(int(x),int(y))
+
+def play(t):
+    u,v,_=Imu.getAccel()
+    a,b,c,d,e,f=axes
+    u-=a
+    v-=b
+    advance(t,u*c+v*d,u*e+v*f)
+
+def frame():
+    global selected,held
+    t=now()
+    wifi(t)
+    if state=='menu':
+        if held==-1:
+            if not BtnB.isPressed(): held=None
+        elif BtnB.isPressed():
+            if held is None: held=t
+            elif diff(t,held)>750:
+                held=None
+                guide(1)
+        elif held is not None:
+            held=None
+            switch_mode()
+            menu()
+        elif BtnA.wasPressed():
+            if axes: stage(selected)
+            else: guide(1)
+        elif axes: navigate(t)
+    elif BtnB.wasPressed():
+        held=-1
+        menu()
+    elif BtnA.wasPressed():
+        if state in ('play','lost'): stage(level)
+        elif state=='won':
+            if level==29: menu()
+            else: stage(level+1)
+        else: calibrate()
+    elif state=='play':
+        play(t)
+    elif state=='lost' and diff(t,crash)>650:
+        stage(level)
+    if diff(t,last)>=1000: hud(t)
+    time.sleep_ms(max(1,25-diff(now(),t)))
+
+D.setRotation(0)
+held=None
+axes=read('rollaxes3.json',None)
+best=read('arcade30.json',[0]*30)
+if not isinstance(best,list) or len(best)!=30: best=[0]*30
+unlocked=0
+while unlocked<29 and best[unlocked]: unlocked+=1
+story=best
+practice=read('free30.json',[0]*30)
+if not isinstance(practice,list) or len(practice)!=30: practice=[0]*30
+free=False
+slots=[unlocked,unlocked]
+selected=unlocked
+menu()
