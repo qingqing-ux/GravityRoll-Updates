@@ -1,5 +1,5 @@
-1a910a922cdc5c803bf46e313ede66cb8b38ce82ebd16e1d240ef0022f01efb8
-GR1 2
+ec7eb349ef3d2ca3b465feada820e15e7a1673aa20e4deda008a0eb33f7ff3fc
+GR1 3
 # Gravity Roll | StickS3 135 x 240
 import M5, time, json
 from M5 import BtnA, BtnB, Imu, Power, Speaker
@@ -95,6 +95,8 @@ def hud(t):
     last=t
     box(0,0,135,19,bg)
     label(phase,4,6,mint if phase=='WIFI' else dim)
+    if state=='menu':
+        center('v3',6,white)
     if state=='play':
         label('%02d %3ds'%(level+1,min(999,diff(t,start)//1000)),39,6)
     try:
